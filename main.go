@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -124,6 +126,7 @@ var (
 	editDelay syscall.Handle
 	chkActive syscall.Handle
 	hook      syscall.Handle
+	uiReady   bool
 
 	active   atomic.Bool
 	busy     atomic.Bool
@@ -142,6 +145,42 @@ func readText(h syscall.Handle) string {
 	return syscall.UTF16ToString(buf[:])
 }
 
+func configPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "mess.cfg"
+	}
+	return filepath.Join(filepath.Dir(exe), "mess.cfg")
+}
+
+func loadSaved() (string, string, string) {
+	claws, binds, delay := "1", "N,C,X,Z,B", "0"
+	data, err := os.ReadFile(configPath())
+	if err != nil {
+		return claws, binds, delay
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "claws":
+			claws = v
+		case "binds":
+			binds = v
+		case "delay":
+			delay = v
+		}
+	}
+	return claws, binds, delay
+}
+
+func saveConfig(claws, binds, delay string) {
+	content := "claws=" + claws + "\nbinds=" + binds + "\ndelay=" + delay + "\n"
+	_ = os.WriteFile(configPath(), []byte(content), 0644)
+}
+
 func parseKey(s string) uint16 {
 	s = strings.ToUpper(strings.TrimSpace(s))
 	if len(s) == 1 && ((s[0] >= '0' && s[0] <= '9') || (s[0] >= 'A' && s[0] <= 'Z')) {
@@ -154,21 +193,27 @@ func parseKey(s string) uint16 {
 }
 
 func reloadConfig() {
-	c := &config{}
-
 	rawClaws := readText(editClaws)
+	rawBinds := readText(editBinds)
+	rawDelay := readText(editDelay)
+
+	if uiReady {
+		saveConfig(rawClaws, rawBinds, rawDelay)
+	}
+
+	c := &config{}
 	if i := strings.LastIndexByte(rawClaws, ':'); i != -1 {
 		rawClaws = rawClaws[i+1:]
 	}
 	c.claws = parseKey(rawClaws)
 
-	for _, part := range strings.Split(readText(editBinds), ",") {
+	for _, part := range strings.Split(rawBinds, ",") {
 		if vk := parseKey(part); vk != 0 {
 			c.binds[vk] = true
 		}
 	}
 
-	if ms, err := strconv.Atoi(strings.TrimSpace(readText(editDelay))); err == nil && ms > 0 {
+	if ms, err := strconv.Atoi(strings.TrimSpace(rawDelay)); err == nil && ms > 0 {
 		c.delay = time.Duration(ms) * time.Millisecond
 	}
 
@@ -245,6 +290,7 @@ func wndProc(hwnd syscall.Handle, m uint32, wParam, lParam uintptr) uintptr {
 	case wmCreate:
 		inst, _, _ := pGetModuleHandleW.Call(0)
 		font, _, _ := pGetStockObject.Call(defaultGUIFont)
+		claws, binds, delay := loadSaved()
 
 		ctrl := func(class, text string, style uint32, y, h int) syscall.Handle {
 			c, _, _ := pCreateWindowExW.Call(
@@ -260,16 +306,17 @@ func wndProc(hwnd syscall.Handle, m uint32, wParam, lParam uintptr) uintptr {
 		}
 
 		ctrl("STATIC", "boxing claws key:", 0, 12, 16)
-		editClaws = ctrl("EDIT", "1", wsBorder|wsTabStop|esAutoHScroll, 30, 22)
+		editClaws = ctrl("EDIT", claws, wsBorder|wsTabStop|esAutoHScroll, 30, 22)
 
 		ctrl("STATIC", "boxing keybinds:", 0, 62, 16)
-		editBinds = ctrl("EDIT", "N,C,X,Z,B", wsBorder|wsTabStop|esAutoHScroll, 80, 22)
+		editBinds = ctrl("EDIT", binds, wsBorder|wsTabStop|esAutoHScroll, 80, 22)
 
 		ctrl("STATIC", "macro delay:", 0, 112, 16)
-		editDelay = ctrl("EDIT", "0", wsBorder|wsTabStop|esAutoHScroll, 130, 22)
+		editDelay = ctrl("EDIT", delay, wsBorder|wsTabStop|esAutoHScroll, 130, 22)
 
 		chkActive = ctrl("BUTTON", "activate boxing macro (F1)", bsAutoCheckbox|wsTabStop, 164, 22)
 		reloadConfig()
+		uiReady = true
 
 	case wmCommand:
 		if syscall.Handle(lParam) == chkActive {
